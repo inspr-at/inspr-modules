@@ -21,7 +21,7 @@ in the private archive.
   `age-keygen`, for example post-quantum ones (`-pq`, age 1.3 or later). They are
   used in addition to the SSH key, so secrets sealed to either can be mixed while
   a host moves from one to the other. A file that cannot be used is skipped with a
-  warning. The default is empty and adds nothing to the activation.
+  warning, and so is an unusable SSH key next to a usable native identity. The default is empty and adds nothing to the activation.
 - The `agent-secrets-functional` check runs the rendered activation with real keys.
 
 ### Fixed

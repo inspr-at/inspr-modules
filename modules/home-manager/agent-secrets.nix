@@ -296,7 +296,9 @@ in
         an unset variable, is skipped. A file that `age-keygen -y` does not
         accept is skipped with a warning, because `age` opens nothing at all
         when one of its identity files is unusable. That includes SSH keys,
-        plugin identities and passphrase-protected identity files.
+        plugin identities and passphrase-protected identity files. For the
+        same reason an unusable SSH key is skipped with a warning once a
+        native identity is usable.
       '';
     };
 
@@ -388,14 +390,11 @@ in
       '') (lib.optional (cfg.identityFile != null) cfg.identityFile ++ cfg.identityFiles)}
 
       IDENTITIES=()
-      if [[ -n "$IDENTITY" ]]; then
-        IDENTITIES+=(--identity "$IDENTITY")
-        echo "agent-secrets: using identity $IDENTITY"
-      fi
       ${lib.concatMapStringsSep "\n" (path: ''
         if [[ -f "${path}" ]]; then
-          # Discard all output: age-keygen quotes lines it does not know.
-          if "${pkgs.age}/bin/age-keygen" -y "${path}" >/dev/null 2>&1; then
+          # Discard its errors: age-keygen quotes lines it does not know.
+          if recipients="$("${pkgs.age}/bin/age-keygen" -y "${path}" 2>/dev/null)"; then
+            RECIPIENT="''${recipients%%$'\n'*}"
             IDENTITIES+=(--identity "${path}")
             echo "agent-secrets: using identity ${path}"
           else
@@ -404,6 +403,20 @@ in
           fi
         fi
       '') cfg.nativeIdentityFiles}
+      ${lib.optionalString (cfg.nativeIdentityFiles != [ ]) ''
+        # An unusable SSH key would stop the native identities as well. Leave
+        # it out if age cannot even open a probe sealed to one of them.
+        if [[ -n "$IDENTITY" && ''${#IDENTITIES[@]} -gt 0 ]] &&
+          ! "$AGE_BIN" --encrypt --recipient "$RECIPIENT" /dev/null 2>/dev/null |
+            "$AGE_BIN" --decrypt --identity "$IDENTITY" "''${IDENTITIES[@]}" >/dev/null 2>&1; then
+          echo "agent-secrets: WARNING — skipped, not a usable SSH key: $IDENTITY" >&2
+          IDENTITY=""
+        fi
+      ''}
+      if [[ -n "$IDENTITY" ]]; then
+        IDENTITIES+=(--identity "$IDENTITY")
+        echo "agent-secrets: using identity $IDENTITY"
+      fi
 
       if [[ ''${#IDENTITIES[@]} -eq 0 ]]; then
         echo "agent-secrets: ERROR — no SSH identity found among:" >&2

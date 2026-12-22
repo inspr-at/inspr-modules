@@ -155,6 +155,23 @@ must_run "$native"
 holds_all new
 locked
 
+# A broken SSH key must not lock out the secrets that no longer need it.
+start native-next-to-broken-ssh
+head -n 3 "$keys/ssh" > "$HOME/.ssh/id_ed25519"
+seal_all "$NATIVE" new
+must_run "$native"
+says "WARNING — skipped, not a usable SSH key: $HOME/.ssh/id_ed25519"
+says_not "using identity $HOME/.ssh/id_ed25519"
+holds_all new
+locked
+seal host/HOST_ONLY "$SSH" newer
+before="$(snapshot)"
+must_fail "$native"
+says "WARNING — skipped, not a usable SSH key: $HOME/.ssh/id_ed25519"
+says "cannot decrypt HOST_ONLY; the previous files in $dir are unchanged"
+unchanged "$before"
+locked
+
 # Three malformed files. age-keygen prints the second one's key line in full.
 start native-malformed
 secret="$(grep -v '^#' "$keys/native")"
