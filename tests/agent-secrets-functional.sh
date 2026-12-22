@@ -1,0 +1,346 @@
+# Body of tests/agent-secrets-functional.nix, which sets $default and $native
+# (rendered activation scripts) and $activationPath.
+# SPDX-License-Identifier: AGPL-3.0-only
+
+root="$PWD/agent-secrets"
+keys="$root/keys"
+logs="$root/all.log"
+dir=out/agents
+failures=0
+case_name=setup
+mkdir -p "$keys"
+: > "$logs"
+
+fail() {
+  echo "FAIL [$case_name] $1" >&2
+  failures=$((failures + 1))
+}
+
+ssh-keygen -q -t ed25519 -N "" -C test -f "$keys/ssh"
+age-keygen -pq -o "$keys/native" 2>/dev/null
+age-keygen -o "$keys/foreign" 2>/dev/null
+SSH="$(cat "$keys/ssh.pub")"
+NATIVE="$(age-keygen -y "$keys/native")"
+FOREIGN="$(age-keygen -y "$keys/foreign")"
+
+# ── Helpers ───────────────────────────────────────────────────────────────
+
+# seal FILE RECIPIENT VALUE — sealed/<FILE>.age holds NAME=secret-value-VALUE.
+seal() {
+  printf '%s=secret-value-%s\n' "${1##*/}" "$3" | age -r "$2" -o "sealed/$1.age"
+}
+
+# start NAME — a fresh home with both identities and four SSH-sealed files.
+start() {
+  case_name="$1"
+  mkdir "$root/$case_name"
+  cd "$root/$case_name"
+  export HOME="$PWD/home"
+  mkdir -p "$HOME/.ssh" sealed/shared sealed/host
+  cp "$keys/ssh" "$HOME/.ssh/id_ed25519"
+  cp "$keys/native" "$HOME/native.txt"
+  seal_all "$SSH" old
+}
+
+seal_all() {
+  seal shared/COLLIDE "$1" "shared-$2"
+  seal shared/SHARED_ONLY "$1" "$2"
+  seal host/COLLIDE "$1" "host-$2"
+  seal host/HOST_ONLY "$1" "$2"
+}
+
+# activation SCRIPT — like Home Manager: one shell with errexit, nounset and
+# its own EXIT trap. The later step reports what it sees of this one, and
+# happens to use the same variable names for a folder of its own.
+activation() {
+  rm -rf umask-later outer-trap later
+  mkdir -m 0700 later
+  echo mine > later/file
+  PATH="$activationPath" bash -c '
+    set -eu
+    set -o pipefail
+    trap "echo ran > outer-trap" EXIT
+    . "$1"
+    umask > umask-later
+    STAGING="$PWD/later"
+    DECRYPTED_DIR="$PWD/later"
+  ' activation "$1" > log 2>&1
+}
+
+run() {
+  local status=0
+  activation "$1" || status=$?
+  cat log >> "$logs"
+  return "$status"
+}
+
+must_run() { run "$1" || { fail "activation failed:"; cat log >&2; }; }
+must_fail() { if run "$1"; then fail "activation succeeded"; fi; }
+
+says() { grep -qF -- "$1" log || { fail "log lacks: $1"; cat log >&2; }; }
+says_not() { if grep -qF -- "$1" log; then fail "log has: $1"; fi; }
+
+# holds NAME VALUE
+holds() {
+  [ "$(cat "$dir/$1.env" 2>/dev/null)" = "$1=secret-value-$2" ] || fail "$1 is not $2"
+}
+
+holds_all() {
+  holds COLLIDE "host-$1"
+  holds SHARED_ONLY "$1"
+  holds HOST_ONLY "$1"
+}
+
+# Outside activation: directory 0500, files 0400, nothing but *.env.
+locked() {
+  [ "$(stat -c %a "$dir")" = 500 ] || fail "directory mode $(stat -c %a "$dir")"
+  [ -z "$(find "$dir" -mindepth 1 ! \( -type f -name '*.env' -perm 0400 \))" ] ||
+    fail "unexpected: $(find "$dir" -mindepth 1 -printf '%P (%m) ')"
+}
+
+# Same files, not merely the same content: a rewritten file has a new inode.
+snapshot() {
+  stat -c '%a' "$dir"
+  find "$dir" -mindepth 1 -printf '%P %m %i %T@\n' | sort
+}
+unchanged() { [ "$(snapshot)" = "$1" ] || fail "previous files or modes changed"; }
+
+# ── Option empty: the behavior every existing consumer has ────────────────
+
+start ssh-only
+must_run "$default"
+says "agent-secrets: using identity $HOME/.ssh/id_ed25519"
+holds_all old
+locked
+[ "$(cat umask-later)" = "$(umask)" ] || fail "umask $(cat umask-later) reached the later steps"
+[ -e outer-trap ] || fail "the EXIT trap of the activation shell was replaced"
+[ -e later/file ] || fail "the folder of a later step was deleted"
+[ "$(stat -c %a later 2>/dev/null)" = 700 ] || fail "the folder of a later step was locked"
+chmod 0700 "$dir"
+echo x > "$dir/ORPHAN.env"
+seal_all "$SSH" new
+must_run "$default"
+says "removing orphan ORPHAN.env"
+holds_all new
+locked
+
+# ── Native identities ─────────────────────────────────────────────────────
+
+start native-missing
+rm "$HOME/native.txt"
+must_run "$native"
+says_not WARNING
+says_not native.txt
+holds_all old
+locked
+
+start native-next-to-ssh
+seal host/HOST_ONLY "$NATIVE" new
+must_run "$native"
+says "using identity $HOME/.ssh/id_ed25519"
+says "using identity $HOME/native.txt"
+holds HOST_ONLY new
+holds SHARED_ONLY old
+holds COLLIDE host-old
+locked
+
+start native-only
+rm "$HOME/.ssh/id_ed25519"
+seal_all "$NATIVE" new
+must_run "$native"
+holds_all new
+locked
+
+# Three malformed files. age-keygen prints the second one's key line in full.
+start native-malformed
+secret="$(grep -v '^#' "$keys/native")"
+malformed() {
+  case "$1" in
+    checksum) echo "${secret%????}QQQQ" ;;
+    unknown-type) echo "X$secret" ;;
+    empty) : ;;
+  esac > "$HOME/native.txt"
+}
+for kind in checksum unknown-type empty; do
+  case_name="native-malformed $kind"
+  malformed "$kind"
+  seal_all "$SSH" "$kind"
+  must_run "$native"
+  says "WARNING — skipped, not a usable age identity: $HOME/native.txt"
+  says_not "using identity $HOME/native.txt"
+  holds_all "$kind"
+  locked
+done
+# Now one secret needs exactly that identity.
+seal_all "$SSH" new
+seal host/HOST_ONLY "$NATIVE" new
+for kind in checksum unknown-type empty; do
+  case_name="native-malformed-but-needed $kind"
+  malformed "$kind"
+  before="$(snapshot)"
+  must_fail "$native"
+  says "WARNING — skipped, not a usable age identity: $HOME/native.txt"
+  says "cannot decrypt HOST_ONLY; the previous files in $dir are unchanged"
+  unchanged "$before"
+  locked
+done
+
+# ── Failed runs ───────────────────────────────────────────────────────────
+
+start no-identity
+must_run "$default"
+rm "$HOME/.ssh/id_ed25519" "$HOME/native.txt"
+seal_all "$SSH" new
+before="$(snapshot; stat -c %y "$dir")"
+must_fail "$default"
+says "agent-secrets: ERROR — no SSH identity found among:"
+says_not native
+must_fail "$native"
+says "agent-secrets: ERROR — no SSH identity found among:"
+says "  - $HOME/.ssh/id_ed25519"
+says "  and no usable native age identity among:"
+says "  - $HOME/native.txt"
+[ "$(snapshot; stat -c %y "$dir")" = "$before" ] || fail "something was touched"
+chmod 0700 "$dir"
+rm -r out
+must_fail "$native"
+[ ! -e out ] || fail "the directory was created"
+
+# Every other secret is new, but one cannot be opened: none is replaced.
+start one-unopenable
+must_run "$default"
+seal_all "$SSH" new
+seal host/HOST_ONLY "$FOREIGN" new
+before="$(snapshot)"
+for script in "$default" "$native"; do
+  must_fail "$script"
+  says "agent-secrets: ERROR — cannot decrypt HOST_ONLY; the previous files in $dir are unchanged"
+  unchanged "$before"
+  holds_all old
+  locked
+done
+
+start malformed-ssh-key
+must_run "$default"
+head -n 3 "$keys/ssh" > "$HOME/.ssh/id_ed25519"
+before="$(snapshot)"
+must_fail "$default"
+says "cannot decrypt COLLIDE"
+unchanged "$before"
+locked
+
+# Something the module cannot replace. The message must not claim that
+# nothing changed.
+start target-blocked
+mkdir -p "$dir/HOST_ONLY.env/x"
+must_fail "$default"
+says "agent-secrets: ERROR — cannot replace HOST_ONLY.env; other files may already be new"
+says_not unchanged
+holds COLLIDE host-old
+[ "$(stat -c %a "$dir")" = 500 ] || fail "directory left open"
+[ ! -e "$dir/.staging" ] || fail "staging left behind"
+chmod 0700 "$dir"
+
+if [ -x /usr/bin/chflags ]; then
+  start immutable-target
+  must_run "$default"
+  chmod 0700 "$dir"
+  cp "$dir/HOST_ONLY.env" "$dir/ORPHAN.env"
+  chmod 0500 "$dir"
+  /usr/bin/chflags uchg "$dir/HOST_ONLY.env" "$dir/ORPHAN.env"
+  seal_all "$SSH" new
+  must_run "$default"
+  holds_all new
+  locked
+  chmod 0700 "$dir"
+  /usr/bin/chflags -R nouchg "$dir"
+else
+  echo "skipped: immutable-target (no /usr/bin/chflags)"
+fi
+
+# ── Interrupted runs ──────────────────────────────────────────────────────
+
+# hold_and_signal SIGNAL — stop the whole activation while it waits for the
+# last secret (a FIFO), with the others already decrypted in staging.
+hold_and_signal() {
+  local pid
+  rm sealed/host/HOST_ONLY.age
+  mkfifo sealed/host/HOST_ONLY.age
+  set -m
+  activation "$default" &
+  pid=$!
+  set +m
+  for _ in $(seq 300); do
+    [ -e "$dir/.staging/HOST_ONLY.env" ] && break
+    sleep 0.1
+  done
+  modes="$(find "$dir/.staging" -printf '%f %m %s\n' 2>/dev/null | sort || true)"
+  kill -s "$1" -- "-$pid"
+  wait "$pid" 2>/dev/null || true
+  # The step itself runs further down in that process group and may still be
+  # cleaning up.
+  for _ in $(seq 300); do
+    kill -0 -- "-$pid" 2>/dev/null || break
+    sleep 0.1
+  done
+  cat log >> "$logs"
+  rm sealed/host/HOST_ONLY.age
+}
+
+for signal in TERM INT HUP KILL; do
+  start "signal-$signal"
+  must_run "$default"
+  seal_all "$SSH" new
+  before="$(snapshot)"
+  hold_and_signal "$signal"
+  # Plaintext is in there now: the folder is 0700 and every file 0400.
+  grep -q '^SHARED_ONLY.env 400 [1-9]' <<< "$modes" || fail "no plaintext was held: $modes"
+  [ "$(cut -d' ' -f1,2 <<< "$modes")" = ".staging 700
+COLLIDE.env 400
+HOST_ONLY.env 400
+SHARED_ONLY.env 400" ] || fail "staging modes: $modes"
+  if [ "$signal" != KILL ]; then
+    unchanged "$before"
+    locked
+  fi
+done
+
+# The killed run could not clean up. Any later run does, even one that stops
+# for want of an identity, and even when the directory is locked.
+[ -e "$dir/.staging/SHARED_ONLY.env" ] || fail "nothing was left to clean up"
+holds_all old
+cp -a "$dir/.staging" kept
+chmod 0500 "$dir"
+rm "$HOME/.ssh/id_ed25519"
+must_fail "$default"
+unchanged "$before"
+locked
+cp "$keys/ssh" "$HOME/.ssh/id_ed25519"
+chmod 0700 "$dir"
+cp -a kept "$dir/.staging"
+seal_all "$SSH" new
+must_run "$default"
+holds_all new
+locked
+
+# ── No output of any run holds key material or plaintext ──────────────────
+
+case_name=output
+# Pieces of every key line, so that a partial or quoted line is found too.
+{
+  grep -hv -e '^#' -e '^-----' "$keys/native" "$keys/foreign" "$keys/ssh"
+  printf '%s\n' "$NATIVE" "$FOREIGN" "$(cut -d' ' -f2 "$keys/ssh.pub")"
+} | fold -w 20 | grep -E '.{12}' > patterns
+echo secret-value- >> patterns
+for sample in "$keys/native" "$keys/ssh" "$keys/ssh.pub" "$dir/HOST_ONLY.env"; do
+  grep -qFf patterns "$sample" || fail "the search does not recognize ${sample##*/}"
+done
+[ "$(grep -c 'using identity' "$logs")" -gt 10 ] || fail "the collected log is incomplete"
+if grep -qFf patterns "$logs"; then
+  fail "key material or a secret value was printed ($(grep -cFf patterns "$logs") lines)"
+fi
+
+cd "$root"
+chmod -R u+rwX "$root"
+[ "$failures" = 0 ] || { echo "agent-secrets functional tests: $failures failed" >&2; exit 1; }
+echo "agent-secrets functional tests: ok"

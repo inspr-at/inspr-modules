@@ -25,8 +25,8 @@
 # Implementation note: this is a Home Manager STANDALONE module. It does
 # NOT use agenix's HM submodule because that submodule expects nix-darwin /
 # NixOS context. Instead it uses the `age` CLI directly at activation time
-# to decrypt the .age files. The user identity (`identityFile`) MUST be
-# in the recipient list of every materialized secret.
+# to decrypt the .age files. Every materialized secret MUST be sealed to the
+# selected SSH key or to one of the `nativeIdentityFiles`.
 #
 # SPDX-License-Identifier: AGPL-3.0-only
 # ─────────────────────────────────────────────────────────────────────────
@@ -269,12 +269,34 @@ in
         User SSH private keys `age` tries in order; the first one that
         exists at activation time is used for decryption. The selected
         key MUST correspond to a public key in the recipient list of
-        every materialized secret. Variable expansion happens at
-        activation time (shell), so `$HOME` is resolved per-user.
+        every materialized secret that no `nativeIdentityFiles` entry
+        opens. Variable expansion happens at activation time (shell),
+        so `$HOME` is resolved per-user.
 
         Default tries modern ed25519 first, falls back to RSA — covers
         both fresh setups (which generate ed25519 by default) and older
         ones (which used RSA).
+      '';
+    };
+
+    nativeIdentityFiles = lib.mkOption {
+      type        = lib.types.listOf lib.types.str;
+      default     = [ ];
+      example     = [ "$HOME/.config/age/identity.txt" ];
+      description = ''
+        Native age identity files (from `age-keygen`, for example
+        post-quantum ones from `age-keygen -pq`, which need age 1.3 or
+        later). ALL of them are used, in addition to the SSH key selected
+        from `identityFiles`: some secrets can be sealed to the SSH key and
+        others to a native identity while a host moves from one to the
+        other. Once every secret is sealed to a native identity, no SSH key
+        is needed. Variables expand as in `identityFiles`.
+
+        A path that is not an existing file is skipped. A file that
+        `age-keygen -y` does not accept is skipped with a warning, because
+        `age` opens nothing at all when one of its identity files is
+        unusable. That includes SSH keys, plugin identities and
+        passphrase-protected identity files.
       '';
     };
 
@@ -308,7 +330,11 @@ in
     home.activation.materializeAgentSecrets = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
       set -e
 
+      # Home Manager runs all steps in one shell. The subshell keeps this
+      # step's umask, EXIT trap and variables away from the later ones.
+      (
       DECRYPTED_DIR=${lib.escapeShellArg cfg.decryptedDir}
+      STAGING="$DECRYPTED_DIR/.staging"
       AGE_BIN="${pkgs.age}/bin/age"
 
       # Residue check (INSPR-262): warn when a retired decryptedDir still
@@ -328,12 +354,21 @@ in
         fi
       '') cfg.retiredDirs}
 
+      # A killed run (SIGKILL, power loss) leaves plaintext in its staging
+      # folder. Remove that before anything below can stop this run.
+      if [[ -e "$STAGING" ]]; then
+        chmod 0700 "$DECRYPTED_DIR"
+        rm -rf "$STAGING"
+        chmod 0500 "$DECRYPTED_DIR"
+      fi
+
       # Pick the first existing SSH identity from the configured list.
       # Backward-compat: if the deprecated singular `identityFile` was set,
       # it's prepended to the search order.
-      # DELIBERATE EXCEPTION (INSPR-263): identity paths are interpolated
-      # unescaped because `$HOME`-relative entries are documented to expand
-      # at activation time. Everything else in this script is escaped.
+      # DELIBERATE EXCEPTION (INSPR-263): identity paths (here and in the
+      # native list below) are interpolated unescaped because `$HOME`-relative
+      # entries are documented to expand at activation time. Everything else
+      # in this script is escaped.
       IDENTITY=""
       ${lib.concatMapStringsSep "\n" (path: ''
         if [[ -z "$IDENTITY" && -f "${path}" ]]; then
@@ -341,15 +376,38 @@ in
         fi
       '') (lib.optional (cfg.identityFile != null) cfg.identityFile ++ cfg.identityFiles)}
 
-      if [[ -z "$IDENTITY" ]]; then
+      IDENTITIES=()
+      if [[ -n "$IDENTITY" ]]; then
+        IDENTITIES+=(--identity "$IDENTITY")
+        echo "agent-secrets: using identity $IDENTITY"
+      fi
+      ${lib.concatMapStringsSep "\n" (path: ''
+        if [[ -f "${path}" ]]; then
+          # Discard all output: age-keygen quotes lines it does not know.
+          if "${pkgs.age}/bin/age-keygen" -y "${path}" >/dev/null 2>&1; then
+            IDENTITIES+=(--identity "${path}")
+            echo "agent-secrets: using identity ${path}"
+          else
+            echo "agent-secrets: WARNING — skipped, not a usable age identity: ${path}" >&2
+            echo "agent-secrets:           malformed, unreadable, or too new for age ${lib.getVersion pkgs.age} (post-quantum needs 1.3 or later)." >&2
+          fi
+        fi
+      '') cfg.nativeIdentityFiles}
+
+      if [[ ''${#IDENTITIES[@]} -eq 0 ]]; then
         echo "agent-secrets: ERROR — no SSH identity found among:" >&2
         ${lib.concatMapStringsSep "\n" (path: ''
           echo "  - ${path}" >&2
         '') (lib.optional (cfg.identityFile != null) cfg.identityFile ++ cfg.identityFiles)}
+        ${lib.optionalString (cfg.nativeIdentityFiles != [ ]) ''
+          echo "  and no usable native age identity among:" >&2
+        ''}
+        ${lib.concatMapStringsSep "\n" (path: ''
+          echo "  - ${path}" >&2
+        '') cfg.nativeIdentityFiles}
         echo "  Generate one with: ssh-keygen -t ed25519" >&2
         exit 1
       fi
-      echo "agent-secrets: using identity $IDENTITY"
 
       mkdir -p "$DECRYPTED_DIR"
       # Open the dir for writes during this activation. Lock it back to
@@ -362,27 +420,45 @@ in
       # too — without this, a mid-loop decrypt failure (corrupt .age,
       # missing recipient, age binary error) would leave the dir at
       # 0700 until the next successful activation, allowing manual
-      # writes in the meantime. (Audit-flagged: INSPR-55.)
-      trap 'chmod 0500 "$DECRYPTED_DIR" 2>/dev/null || true' EXIT
+      # writes in the meantime. (Audit-flagged: INSPR-55.) It also removes
+      # whatever is left in STAGING.
+      trap 'rm -rf "$STAGING" || true; chmod 0500 "$DECRYPTED_DIR" 2>/dev/null || true' EXIT
+      mkdir -m 0700 "$STAGING"
 
       # Expected file set: one basename per line (computed at Nix eval time;
       # baked into the script as a single escaped literal).
       expected=${lib.escapeShellArg expectedBasenames}
 
-      # Decrypt every declared secret
+      # Decrypt every declared secret into STAGING. The previous files stay
+      # untouched until all of them opened.
+      # umask narrows default file perms so the plaintext is never even
+      # momentarily readable by other accounts.
+      umask 0277
       ${lib.concatMapStringsSep "\n" (s: ''
         echo "agent-secrets: decrypting ${s.name}"
-        target="$DECRYPTED_DIR/${s.name}.env"
-        # Remove prior file first — previous activation set mode 0400, so
-        # the `>` truncate-open below would fail with Permission denied.
-        # rm honors the read-only file mode (dir is 0700 during activation).
+        target="$STAGING/${s.name}.env"
+        # A host secret follows the shared one of the same name and replaces
+        # it. That file has mode 0400, so `>` alone would be refused.
         rm -f "$target"
-        # umask narrows default file perms so the plaintext is never even
-        # momentarily readable by other accounts.
-        umask 0277
-        "$AGE_BIN" --decrypt --identity "$IDENTITY" ${lib.escapeShellArg s.src} > "$target"
+        if ! "$AGE_BIN" --decrypt "''${IDENTITIES[@]}" ${lib.escapeShellArg s.src} > "$target"; then
+          echo "agent-secrets: ERROR — cannot decrypt ${s.name}; the previous files in $DECRYPTED_DIR are unchanged" >&2
+          exit 1
+        fi
         chmod 0400 "$target"
       '') allSecrets}
+
+      # Each move replaces its file atomically: a reader finds the old or the
+      # new secret, never none.
+      for f in "$STAGING"/*.env; do
+        [ -e "$f" ] || continue
+        base="$(basename "$f")"
+        /usr/bin/chflags nouchg "$DECRYPTED_DIR/$base" 2>/dev/null || true
+        if ! mv -f "$f" "$DECRYPTED_DIR/"; then
+          echo "agent-secrets: ERROR — cannot replace $base; other files may already be new" >&2
+          exit 1
+        fi
+      done
+      rm -rf "$STAGING"
 
       # Cleanup orphans: remove .env files not in current declaration.
       # Exact whole-line match against the newline list — immune to spaces
@@ -396,8 +472,9 @@ in
           echo "agent-secrets: removing orphan $base"
           # chflags is macOS-only (BSD nouchg flag clearing). The `|| true`
           # makes this a silent no-op on Linux, which is correct (Linux
-          # doesn't use the immutable flag in this pipeline).
-          chflags nouchg "$f" 2>/dev/null || true
+          # doesn't use the immutable flag in this pipeline). Full path:
+          # Home Manager's activation PATH does not contain /usr/bin.
+          /usr/bin/chflags nouchg "$f" 2>/dev/null || true
           rm -f "$f"
         fi
       done
@@ -405,6 +482,7 @@ in
       # Lock the directory: no further writes possible without explicit chmod.
       # This is the "one-way street" guarantee from the architecture.
       chmod 0500 "$DECRYPTED_DIR"
+      )
     '';
   };
 }

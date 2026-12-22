@@ -14,6 +14,27 @@ in the private archive.
 
 ## [Unreleased]
 
+### Added
+
+- **`agent-secrets` accepts native age identities (INSPR-598).** The new option
+  `inspr.secrets.agents.nativeIdentityFiles` lists identity files from
+  `age-keygen`, for example post-quantum ones (`-pq`, age 1.3 or later). They are
+  used in addition to the SSH key, so secrets sealed to either can be mixed while
+  a host moves from one to the other. A file that cannot be used is skipped with a
+  warning. The default is empty and adds nothing to the activation.
+- The `agent-secrets-functional` check runs the rendered activation with real keys.
+
+### Fixed
+
+- **`agent-secrets` replaces files only after all of them could be decrypted
+  (INSPR-598).** Before, each previous file was deleted ahead of its own
+  decryption, so one unusable secret cost the working copy. A failed run now also
+  names the secret. The `agent-secrets:` messages that existed before are unchanged.
+- The step no longer passes its `umask 0277`, its EXIT trap and its variables on to
+  later activation steps, and no longer replaces Home Manager's own EXIT trap.
+- On macOS a file with the immutable flag no longer stops the activation:
+  `chflags` was not found in Home Manager's activation `PATH`.
+
 ---
 
 ## [261009132555.0.0] - 2026-10-09

@@ -1,0 +1,97 @@
+# ─────────────────────────────────────────────────────────────────────────
+# tests/agent-secrets-functional.nix
+#
+# Executes the rendered materializeAgentSecrets activation with real age and
+# SSH keys, all made during the build. The module-eval suite covers option
+# shapes; THIS suite covers decryption, replacement and what is left behind:
+#
+#   - SSH key only (option empty), with orphan removal and rotation
+#   - native identities: missing, malformed, next to the SSH key, alone
+#   - a run that fails before, during or after decryption: which files,
+#     modes and messages remain
+#   - a run that is terminated or killed while it holds plaintext
+#   - umask and EXIT trap of the later activation steps
+#   - no key material, recipient or secret value in any output
+#
+# Every case starts from its own directory and all failures are reported, so
+# the suite can also be pointed at another version of the module (`module`).
+#
+# SPDX-License-Identifier: AGPL-3.0-only
+# ─────────────────────────────────────────────────────────────────────────
+{
+  pkgs,
+  module ? ../modules/home-manager/agent-secrets.nix,
+}:
+
+let
+  inherit (pkgs) lib;
+
+  harness = import ./module-eval/harness.nix { inherit lib pkgs; };
+
+  # Discovery needs the .age names at evaluation time, real ciphertext exists
+  # only during the build. So each source path of the rendered script is
+  # pointed at sealed/, and evaluation fails when one is not found there.
+  fixture = ./module-eval/fixtures/with-secrets;
+  sources = [
+    { store = "${fixture + "/shared"}/COLLIDE.age"; sealed = "sealed/shared/COLLIDE.age"; }
+    { store = "${fixture + "/shared"}/SHARED_ONLY.age"; sealed = "sealed/shared/SHARED_ONLY.age"; }
+    { store = "${fixture + "/host/test-host"}/COLLIDE.age"; sealed = "sealed/host/COLLIDE.age"; }
+    { store = "${fixture + "/host/test-host"}/HOST_ONLY.age"; sealed = "sealed/host/HOST_ONLY.age"; }
+  ];
+
+  render =
+    nativeIdentityFiles:
+    let
+      result = harness.evalModule {
+        inherit module;
+        config.inspr.secrets.agents = {
+          enable = true;
+          encryptedRoot = fixture;
+          hostname = "test-host";
+          decryptedDir = "out/agents";
+        }
+        // lib.optionalAttrs (nativeIdentityFiles != [ ]) { inherit nativeIdentityFiles; };
+      };
+      script = result.config.home.activation.materializeAgentSecrets.data;
+      pointed = lib.replaceStrings (map (s: s.store) sources) (map (s: s.sealed) sources) script;
+      absent = lib.filter (source: !lib.hasInfix source.sealed pointed) sources;
+    in
+    if !result.success || result.failedAssertions != [ ] then
+      throw "agent-secrets functional fixture failed module evaluation"
+    else if absent != [ ] then
+      throw "agent-secrets functional: not in the rendered script: ${lib.concatMapStringsSep ", " (s: s.sealed) absent}"
+    else
+      pkgs.writeText "agent-secrets-activation.sh" pointed;
+in
+pkgs.runCommand "agent-secrets-functional-tests"
+  {
+    nativeBuildInputs = [
+      pkgs.age
+      pkgs.bash
+      pkgs.coreutils
+      pkgs.findutils
+      pkgs.gnugrep
+      pkgs.openssh
+    ];
+    default = render [ ];
+    # A directory, an empty string and an absent file are all "not a file".
+    native = render [
+      "$HOME/native.txt"
+      "$HOME/absent.txt"
+      "$HOME"
+      ""
+    ];
+    # The tools Home Manager offers to activation steps; no /usr/bin.
+    activationPath = lib.makeBinPath [
+      pkgs.bash
+      pkgs.coreutils
+      pkgs.findutils
+      pkgs.gnugrep
+      pkgs.gnused
+    ];
+  }
+  ''
+    set -euo pipefail
+    ${builtins.readFile ./agent-secrets-functional.sh}
+    touch "$out"
+  ''

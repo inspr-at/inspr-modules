@@ -8,6 +8,7 @@
 #   - hostname can be supplied via either path (extraSpecialArgs OR option)
 #   - decryptedDir default derives from home.homeDirectory
 #   - identityFiles default tries ed25519 BEFORE rsa (INSPR-58)
+#   - nativeIdentityFiles default empty and then render nothing
 #   - deprecated identityFile still works + emits warning (deprecation policy)
 #   - discovery renders shared + host fixtures into decrypt loop + expected
 #     set; host wins shared/host name collisions (INSPR-266)
@@ -158,6 +159,20 @@ let
            && lib.length ids >= 2
            && (lib.elemAt ids 0) == "$HOME/.ssh/id_ed25519"
            && (lib.elemAt ids 1) == "$HOME/.ssh/id_rsa";
+    }
+
+    # ── nativeIdentityFiles: opt-in ───────────────────────────────────────
+    # What the option does is covered by tests/agent-secrets-functional.nix.
+    {
+      name = "nativeIdentityFiles defaults to none and renders nothing native";
+      assertion =
+        let r = evalModule { module = agentSecrets; config = baseEnabled; };
+        in r.success
+           && r.config.inspr.secrets.agents.nativeIdentityFiles == [ ]
+           && !(lib.hasInfix "native age identity"
+                  r.config.home.activation.materializeAgentSecrets.data)
+           && !(lib.hasInfix "age-keygen"
+                  r.config.home.activation.materializeAgentSecrets.data);
     }
 
     # ── Deprecated identityFile (singular) still honored + warns ─────────

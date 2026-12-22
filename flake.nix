@@ -538,6 +538,13 @@
               inherit pkgs;
             };
 
+            # Executes the rendered agent-secrets activation with real age
+            # and SSH keys: identities side by side, all-or-none decryption,
+            # interrupted runs, and no key material in any output.
+            agent-secrets-functional = import ./tests/agent-secrets-functional.nix {
+              inherit pkgs;
+            };
+
             # Closed Git-blob import boundary for routing-edge (INSPR-390).
             routing-edge-import-boundary = pkgs.runCommand "routing-edge-import-boundary"
               {
