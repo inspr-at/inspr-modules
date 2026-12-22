@@ -292,11 +292,11 @@ in
         other. Once every secret is sealed to a native identity, no SSH key
         is needed. Variables expand as in `identityFiles`.
 
-        A path that is not an existing file is skipped. A file that
-        `age-keygen -y` does not accept is skipped with a warning, because
-        `age` opens nothing at all when one of its identity files is
-        unusable. That includes SSH keys, plugin identities and
-        passphrase-protected identity files.
+        A path that is not an existing file, for example because it contains
+        an unset variable, is skipped. A file that `age-keygen -y` does not
+        accept is skipped with a warning, because `age` opens nothing at all
+        when one of its identity files is unusable. That includes SSH keys,
+        plugin identities and passphrase-protected identity files.
       '';
     };
 
@@ -377,6 +377,9 @@ in
       # native list below) are interpolated unescaped because `$HOME`-relative
       # entries are documented to expand at activation time. Everything else
       # in this script is escaped.
+      # A path with an unset variable counts as missing, hence no `set -u`.
+      case $- in *u*) NOUNSET=-u ;; *) NOUNSET=+u ;; esac
+      set +u
       IDENTITY=""
       ${lib.concatMapStringsSep "\n" (path: ''
         if [[ -z "$IDENTITY" && -f "${path}" ]]; then
@@ -416,6 +419,7 @@ in
         echo "  Generate one with: ssh-keygen -t ed25519" >&2
         exit 1
       fi
+      set "$NOUNSET"
 
       mkdir -p "$DECRYPTED_DIR"
       # Open the dir for writes during this activation. Lock it back to

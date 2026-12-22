@@ -40,7 +40,7 @@ let
   ];
 
   render =
-    nativeIdentityFiles:
+    options:
     let
       result = harness.evalModule {
         inherit module;
@@ -50,7 +50,7 @@ let
           hostname = "test-host";
           decryptedDir = "out/agents";
         }
-        // lib.optionalAttrs (nativeIdentityFiles != [ ]) { inherit nativeIdentityFiles; };
+        // options;
       };
       script = result.config.home.activation.materializeAgentSecrets.data;
       pointed = lib.replaceStrings (map (s: s.store) sources) (map (s: s.sealed) sources) script;
@@ -73,14 +73,22 @@ pkgs.runCommand "agent-secrets-functional-tests"
       pkgs.gnugrep
       pkgs.openssh
     ];
-    default = render [ ];
-    # A directory, an empty string and an absent file are all "not a file".
-    native = render [
-      "$HOME/native.txt"
-      "$HOME/absent.txt"
-      "$HOME"
-      ""
-    ];
+    default = render { };
+    # A directory, an empty string, a path with an unset variable and an
+    # absent file are all "not a file".
+    native = render {
+      identityFiles = [
+        "$UNSET_VARIABLE/id_ed25519"
+        "$HOME/.ssh/id_ed25519"
+      ];
+      nativeIdentityFiles = [
+        "$HOME/native.txt"
+        "$HOME/absent.txt"
+        "$UNSET_VARIABLE/native.txt"
+        "$HOME"
+        ""
+      ];
+    };
     # The tools Home Manager offers to activation steps; no /usr/bin.
     activationPath = lib.makeBinPath [
       pkgs.bash
