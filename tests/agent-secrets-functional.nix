@@ -10,7 +10,9 @@
 #   - a run that fails before, during or after decryption: which files,
 #     modes and messages remain
 #   - a run that is terminated or killed while it holds plaintext
-#   - umask and EXIT trap of the later activation steps
+#   - umask and EXIT trap of the later activation steps, shell options of the
+#     earlier ones
+#   - names that differ only in case, on a volume of either kind
 #   - no key material, recipient or secret value in any output
 #
 # Every case starts from its own directory and all failures are reported, so

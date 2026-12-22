@@ -344,8 +344,10 @@ in
       set -e
 
       # Home Manager runs all steps in one shell. The subshell keeps this
-      # step's umask, EXIT trap and variables away from the later ones.
+      # step's umask, EXIT trap and variables away from the later ones. What an
+      # earlier step may have left on must not make the file loops match nothing.
       (
+      set +f; shopt -u failglob; unset GLOBIGNORE
       DECRYPTED_DIR=${lib.escapeShellArg cfg.decryptedDir}
       # Runs may overlap, so each has its own staging folder ($$ is the pid of
       # the activation shell). Guaranteed: every published file is complete.
@@ -463,6 +465,13 @@ in
       ${lib.concatMapStringsSep "\n" (s: ''
         echo "agent-secrets: decrypting ${s.name}"
         target="$STAGING/${s.name}.env"
+        # Where file names ignore case, TOKEN and token would be one file.
+        for f in "$STAGING"/*.env; do
+          if [ "$f" != "$target" ] && [ "$f" -ef "$target" ]; then
+            echo "agent-secrets: ERROR — $(basename "$f" .env) and ${s.name} differ only in case, which $DECRYPTED_DIR cannot tell apart; the previous files there are unchanged" >&2
+            exit 1
+          fi
+        done
         # A host secret follows the shared one of the same name and replaces
         # it. That file has mode 0400, so `>` alone would be refused.
         rm -f "$target"

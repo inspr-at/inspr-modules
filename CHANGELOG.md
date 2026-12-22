@@ -32,6 +32,8 @@ in the private archive.
   decryption, so one unusable secret cost the working copy. A failed run now also
   names the secret. The `agent-secrets:` messages that existed before are unchanged.
   Overlapping activations no longer write into each other's files.
+- Two secrets whose names differ only in case stop the activation where file names
+  ignore case. Before, one of them was lost without a message.
 - The step no longer passes its `umask 0277`, its EXIT trap and its variables on to
   later activation steps, and no longer replaces Home Manager's own EXIT trap.
 - A retired directory that cannot be read gives a warning. Before, it stopped the

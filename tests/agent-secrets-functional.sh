@@ -67,6 +67,7 @@ activation() {
     [ ! -e same-pid ] || mv out/agents/.staging.* "out/agents/.staging.$$"
     set -eu
     set -o pipefail
+    [ ! -e earlier-step ] || . ./earlier-step
     trap "echo ran > outer-trap" EXIT
     . "$1"
     umask > umask-later
@@ -160,6 +161,48 @@ must_run "$default"
 says "removing orphan host_only.env"
 holds_all new
 locked
+
+# Shared and host names that differ only in case are two secrets. The run
+# fails where they would share one file, and nowhere else.
+start case-twins
+must_run "$default"
+sed 's/HOST_ONLY/shared_only/g' "$default" > twins
+seal shared/SHARED_ONLY "$SSH" new
+seal host/shared_only "$SSH" new
+before="$(snapshot)"
+if [ -e "$dir/shared_only.env" ]; then
+  must_fail ./twins
+  says "agent-secrets: ERROR — SHARED_ONLY and shared_only differ only in case"
+  unchanged "$before"
+  locked
+else
+  must_run ./twins
+  holds SHARED_ONLY new
+  holds shared_only new
+fi
+
+# Shell settings that an earlier step left behind.
+start earlier-step
+while read -r setting; do
+  case_name="earlier-step: $setting"
+  echo "$setting" > earlier-step
+  seal_all "$SSH" "$setting"
+  mkdir -p "$dir"
+  chmod 0700 "$dir"
+  mkdir -p "$dir/.staging.99999999" # no such process
+  echo x > "$dir/ORPHAN.env"
+  must_run "$default"
+  holds_all "$setting"
+  locked
+done << 'END'
+set -f
+shopt -s failglob
+GLOBIGNORE='*'
+shopt -s nullglob dotglob nocaseglob nocasematch extglob
+IFS=eo/.
+set -aC
+set -o posix
+END
 
 # The check of retired directories only warns, whatever it finds.
 start retired-directory
@@ -340,6 +383,18 @@ holds COLLIDE host-old
 [ "$(stat -c %a "$dir")" = 500 ] || fail "directory left open"
 [ -z "$(find "$dir" -name '.staging*')" ] || fail "staging left behind"
 chmod 0700 "$dir"
+
+# An orphan that cannot be deleted stops the run before any file is replaced.
+start orphan-blocked
+must_run "$default"
+chmod 0700 "$dir"
+mkdir "$dir/ORPHAN.env"
+chmod 0500 "$dir"
+seal_all "$SSH" new
+before="$(snapshot)"
+must_fail "$default"
+says ORPHAN.env
+unchanged "$before"
 
 if [ -x /usr/bin/chflags ]; then
   start immutable-target
