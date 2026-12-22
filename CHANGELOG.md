@@ -30,6 +30,7 @@ in the private archive.
   (INSPR-598).** Before, each previous file was deleted ahead of its own
   decryption, so one unusable secret cost the working copy. A failed run now also
   names the secret. The `agent-secrets:` messages that existed before are unchanged.
+  Overlapping activations no longer write into each other's files.
 - The step no longer passes its `umask 0277`, its EXIT trap and its variables on to
   later activation steps, and no longer replaces Home Manager's own EXIT trap.
 - On macOS a file with the immutable flag no longer stops the activation:

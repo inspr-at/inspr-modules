@@ -2,6 +2,9 @@
 # (rendered activation scripts) and $activationPath.
 # SPDX-License-Identifier: AGPL-3.0-only
 
+# stdenv sets nullglob; without a match, `[ -e $pattern ]` would be true.
+shopt -u nullglob
+
 root="$PWD/agent-secrets"
 keys="$root/keys"
 logs="$root/all.log"
@@ -57,6 +60,7 @@ activation() {
   mkdir -m 0700 later
   echo mine > later/file
   PATH="$activationPath" bash -c '
+    [ ! -e same-pid ] || mv out/agents/.staging.* "out/agents/.staging.$$"
     set -eu
     set -o pipefail
     trap "echo ran > outer-trap" EXIT
@@ -238,7 +242,7 @@ says "agent-secrets: ERROR — cannot replace HOST_ONLY.env; other files may alr
 says_not unchanged
 holds COLLIDE host-old
 [ "$(stat -c %a "$dir")" = 500 ] || fail "directory left open"
-[ ! -e "$dir/.staging" ] || fail "staging left behind"
+[ -z "$(find "$dir" -name '.staging*')" ] || fail "staging left behind"
 chmod 0700 "$dir"
 
 if [ -x /usr/bin/chflags ]; then
@@ -258,23 +262,31 @@ else
   echo "skipped: immutable-target (no /usr/bin/chflags)"
 fi
 
-# ── Interrupted runs ──────────────────────────────────────────────────────
+# ── Interrupted and overlapping runs ──────────────────────────────────────
 
-# hold_and_signal SIGNAL — stop the whole activation while it waits for the
-# last secret (a FIFO), with the others already decrypted in staging.
-hold_and_signal() {
-  local pid
-  rm sealed/host/HOST_ONLY.age
+# hold — start an activation ($pid) that waits for its last secret, a FIFO,
+# with the others already decrypted in staging.
+hold() {
+  rm -f sealed/host/HOST_ONLY.age
   mkfifo sealed/host/HOST_ONLY.age
   set -m
   activation "$default" &
   pid=$!
   set +m
   for _ in $(seq 300); do
-    [ -e "$dir/.staging/HOST_ONLY.env" ] && break
+    [ -e "$dir"/.staging*/HOST_ONLY.env ] && break
     sleep 0.1
   done
-  modes="$(find "$dir/.staging" -printf '%f %m %s\n' 2>/dev/null | sort || true)"
+}
+
+staging() {
+  find "$dir"/.staging* -printf '%f %m %s\n' 2>/dev/null | sed -E 's/^(\.staging)[.0-9]*/\1/' | sort || true
+}
+
+# hold_and_signal SIGNAL — stop the whole held activation.
+hold_and_signal() {
+  hold
+  modes="$(staging)"
   kill -s "$1" -- "-$pid"
   wait "$pid" 2>/dev/null || true
   # The step itself runs further down in that process group and may still be
@@ -307,21 +319,57 @@ done
 
 # The killed run could not clean up. Any later run does, even one that stops
 # for want of an identity, and even when the directory is locked.
-[ -e "$dir/.staging/SHARED_ONLY.env" ] || fail "nothing was left to clean up"
+[ -e "$dir"/.staging.*/SHARED_ONLY.env ] || fail "nothing was left to clean up"
 holds_all old
-cp -a "$dir/.staging" kept
+cp -a "$dir"/.staging.* kept
 chmod 0500 "$dir"
 rm "$HOME/.ssh/id_ed25519"
 must_fail "$default"
 unchanged "$before"
 locked
 cp "$keys/ssh" "$HOME/.ssh/id_ed25519"
+# The process id can come back, even as the one of this very run.
 chmod 0700 "$dir"
-cp -a kept "$dir/.staging"
+cp -a kept "$dir/.staging.kept"
+touch same-pid
 seal_all "$SSH" new
 must_run "$default"
 holds_all new
 locked
+
+# A second activation completes while the first one still decrypts. Then the
+# first one goes on: it either wins as the later run, or fails.
+for end in completes fails; do
+  start "overlap-first-$end"
+  must_run "$default"
+  seal_all "$SSH" new
+  mv sealed/host/HOST_ONLY.age last.age
+  [ "$end" = completes ] || echo junk > last.age
+  hold
+  before="$(staging)"
+  mkdir -p other/sealed/shared other/sealed/host
+  cd other
+  ln -s ../out out
+  seal_all "$SSH" newer
+  must_run "$default"
+  holds_all newer
+  [ "$(stat -c %a "$dir")" = 500 ] || fail "directory left open"
+  cd ..
+  [ "$(staging)" = "$before" ] || fail "the folder of the running activation was touched"
+  timeout 30 bash -c 'cat last.age > sealed/host/HOST_ONLY.age' || fail "the first activation is gone"
+  status=0
+  wait "$pid" || status=$?
+  cat log >> "$logs"
+  if [ "$end" = completes ]; then
+    [ "$status" = 0 ] || { fail "the first activation failed:"; cat log >&2; }
+    holds_all new
+  else
+    [ "$status" != 0 ] || fail "the first activation succeeded"
+    says "cannot decrypt HOST_ONLY"
+    holds_all newer
+  fi
+  locked
+done
 
 # ── No output of any run holds key material or plaintext ──────────────────
 

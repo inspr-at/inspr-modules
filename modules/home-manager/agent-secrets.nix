@@ -334,7 +334,11 @@ in
       # step's umask, EXIT trap and variables away from the later ones.
       (
       DECRYPTED_DIR=${lib.escapeShellArg cfg.decryptedDir}
-      STAGING="$DECRYPTED_DIR/.staging"
+      # Runs may overlap, so each has its own staging folder ($$ is the pid of
+      # the activation shell). Guaranteed: every published file is complete.
+      # Not guaranteed: one consistent generation. Per file the last run to
+      # move or remove it wins, and a run that finds itself locked out fails.
+      STAGING="$DECRYPTED_DIR/.staging.$$"
       AGE_BIN="${pkgs.age}/bin/age"
 
       # Residue check (INSPR-262): warn when a retired decryptedDir still
@@ -355,12 +359,16 @@ in
       '') cfg.retiredDirs}
 
       # A killed run (SIGKILL, power loss) leaves plaintext in its staging
-      # folder. Remove that before anything below can stop this run.
-      if [[ -e "$STAGING" ]]; then
+      # folder. Remove that before anything below can stop this run, but keep
+      # the folder of a process that still exists.
+      for f in "$DECRYPTED_DIR"/.staging.*; do
+        [ -e "$f" ] || continue
+        pid="''${f##*.}"
+        if [[ "$pid" != "$$" ]] && kill -0 "$pid" 2>/dev/null; then continue; fi
         chmod 0700 "$DECRYPTED_DIR"
-        rm -rf "$STAGING"
+        rm -rf "$f"
         chmod 0500 "$DECRYPTED_DIR"
-      fi
+      done
 
       # Pick the first existing SSH identity from the configured list.
       # Backward-compat: if the deprecated singular `identityFile` was set,
@@ -421,8 +429,8 @@ in
       # missing recipient, age binary error) would leave the dir at
       # 0700 until the next successful activation, allowing manual
       # writes in the meantime. (Audit-flagged: INSPR-55.) It also removes
-      # whatever is left in STAGING.
-      trap 'rm -rf "$STAGING" || true; chmod 0500 "$DECRYPTED_DIR" 2>/dev/null || true' EXIT
+      # whatever is left in STAGING; another run may have locked the dir.
+      trap 'chmod 0700 "$DECRYPTED_DIR" && rm -rf "$STAGING" || true; chmod 0500 "$DECRYPTED_DIR" 2>/dev/null || true' EXIT
       mkdir -m 0700 "$STAGING"
 
       # Expected file set: one basename per line (computed at Nix eval time;
@@ -448,7 +456,8 @@ in
       '') allSecrets}
 
       # Each move replaces its file atomically: a reader finds the old or the
-      # new secret, never none.
+      # new secret, never none. Another run may have locked the dir meanwhile.
+      chmod 0700 "$DECRYPTED_DIR"
       for f in "$STAGING"/*.env; do
         [ -e "$f" ] || continue
         base="$(basename "$f")"
