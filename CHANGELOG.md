@@ -14,6 +14,10 @@ in the private archive.
 
 ## [Unreleased]
 
+---
+
+## [261222033439.0.0] - 2026-12-22
+
 ### Added
 
 - **`agent-secrets` accepts native age identities (INSPR-598).** The new option
