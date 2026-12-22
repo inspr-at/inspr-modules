@@ -63,6 +63,7 @@ activation() {
   mkdir -m 0700 later
   echo mine > later/file
   PATH="$activationPath" bash -c '
+    [ ! -e no-stderr ] || exec 2>&-
     [ ! -e same-pid ] || mv out/agents/.staging.* "out/agents/.staging.$$"
     set -eu
     set -o pipefail
@@ -133,6 +134,20 @@ must_run "$default"
 says "removing orphan ORPHAN.env"
 holds_all new
 locked
+
+# The check of retired directories only warns, whatever it finds.
+start retired-directory
+mkdir -m 0000 retired
+must_run "$default"
+[ "$(grep -c WARNING log)" = 1 ] || fail "not exactly one warning"
+says "WARNING — cannot check retired secrets dir for plaintext .env files: retired"
+holds_all old
+locked
+chmod 0700 retired
+echo x > retired/OLD.env
+must_run "$default"
+says "WARNING — 1 plaintext .env file(s) remain in retired secrets dir: retired"
+[ -e retired/OLD.env ] || fail "a retired file was deleted"
 
 # ── Native identities ─────────────────────────────────────────────────────
 
@@ -373,11 +388,14 @@ locked
 cp "$keys/ssh" "$HOME/.ssh/id_ed25519"
 chmod 0700 "$dir"
 cp -a kept "$dir/.staging.kept"
+# The first warning cannot be printed: the earliest possible failure.
 mkdir -m 0000 retired
+touch no-stderr
 must_fail "$default"
 unchanged "$before"
 locked
 rmdir retired
+rm no-stderr
 # The process id can come back, even as the one of this very run.
 chmod 0700 "$dir"
 cp -a kept "$dir/.staging.kept"

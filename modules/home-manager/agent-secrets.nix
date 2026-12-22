@@ -374,8 +374,9 @@ in
       ${lib.concatMapStringsSep "\n" (dir: ''
         RETIRED=${lib.escapeShellArg dir}
         if [[ "$RETIRED" != "$DECRYPTED_DIR" && -d "$RETIRED" ]]; then
-          residue_count="$(${pkgs.findutils}/bin/find "$RETIRED" -maxdepth 1 -name '*.env' -type f 2>/dev/null | ${pkgs.coreutils}/bin/wc -l | ${pkgs.coreutils}/bin/tr -d ' ')"
-          if [[ "$residue_count" -gt 0 ]]; then
+          if ! residue_count="$(set -o pipefail; ${pkgs.findutils}/bin/find "$RETIRED" -maxdepth 1 -name '*.env' -type f 2>/dev/null | ${pkgs.coreutils}/bin/wc -l | ${pkgs.coreutils}/bin/tr -d ' ')"; then
+            echo "agent-secrets: WARNING — cannot check retired secrets dir for plaintext .env files: $RETIRED" >&2
+          elif [[ "$residue_count" -gt 0 ]]; then
             echo "agent-secrets: WARNING — $residue_count plaintext .env file(s) remain in retired secrets dir: $RETIRED" >&2
             echo "agent-secrets:           that path is no longer managed: nothing tracks, rotates, or cleans those files." >&2
             echo "agent-secrets:           after confirming replacements exist under $DECRYPTED_DIR, inspect and remove the residue." >&2

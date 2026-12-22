@@ -33,6 +33,8 @@ in the private archive.
   Overlapping activations no longer write into each other's files.
 - The step no longer passes its `umask 0277`, its EXIT trap and its variables on to
   later activation steps, and no longer replaces Home Manager's own EXIT trap.
+- A retired directory that cannot be read gives a warning. Before, it stopped the
+  activation without any message.
 - On macOS a file with the immutable flag no longer stops the activation:
   `chflags` was not found in Home Manager's activation `PATH`.
 
