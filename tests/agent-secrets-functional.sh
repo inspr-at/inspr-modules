@@ -21,9 +21,11 @@ fail() {
 
 ssh-keygen -q -t ed25519 -N "" -C test -f "$keys/ssh"
 age-keygen -pq -o "$keys/native" 2>/dev/null
+age-keygen -o "$keys/second" 2>/dev/null
 age-keygen -o "$keys/foreign" 2>/dev/null
 SSH="$(cat "$keys/ssh.pub")"
 NATIVE="$(age-keygen -y "$keys/native")"
+SECOND="$(age-keygen -y "$keys/second")"
 FOREIGN="$(age-keygen -y "$keys/foreign")"
 
 # ── Helpers ───────────────────────────────────────────────────────────────
@@ -95,10 +97,13 @@ holds_all() {
   holds HOST_ONLY "$1"
 }
 
-# Outside activation: directory 0500, files 0400, nothing but *.env.
+# Outside activation: directory 0500, exactly the declared files, all 0400.
 locked() {
+  [ "$(ls -A "$dir")" = "COLLIDE.env
+HOST_ONLY.env
+SHARED_ONLY.env" ] || fail "files: $(ls -A "$dir" | tr '\n' ' ')"
   [ "$(stat -c %a "$dir")" = 500 ] || fail "directory mode $(stat -c %a "$dir")"
-  [ -z "$(find "$dir" -mindepth 1 ! \( -type f -name '*.env' -perm 0400 \))" ] ||
+  [ -z "$(find "$dir" -mindepth 1 ! \( -type f -perm 0400 \))" ] ||
     fail "unexpected: $(find "$dir" -mindepth 1 -printf '%P (%m) ')"
 }
 
@@ -145,6 +150,16 @@ says "using identity $HOME/.ssh/id_ed25519"
 says "using identity $HOME/native.txt"
 holds HOST_ONLY new
 holds SHARED_ONLY old
+holds COLLIDE host-old
+locked
+
+start native-two
+cp "$keys/second" "$HOME/second.txt"
+seal host/HOST_ONLY "$NATIVE" new
+seal shared/SHARED_ONLY "$SECOND" new
+must_run "$native"
+holds HOST_ONLY new
+holds SHARED_ONLY new
 holds COLLIDE host-old
 locked
 
@@ -393,8 +408,8 @@ done
 case_name=output
 # Pieces of every key line, so that a partial or quoted line is found too.
 {
-  grep -hv -e '^#' -e '^-----' "$keys/native" "$keys/foreign" "$keys/ssh"
-  printf '%s\n' "$NATIVE" "$FOREIGN" "$(cut -d' ' -f2 "$keys/ssh.pub")"
+  grep -hv -e '^#' -e '^-----' "$keys/native" "$keys/second" "$keys/foreign" "$keys/ssh"
+  printf '%s\n' "$NATIVE" "$SECOND" "$FOREIGN" "$(cut -d' ' -f2 "$keys/ssh.pub")"
 } | fold -w 20 | grep -E '.{12}' > patterns
 echo secret-value- >> patterns
 for sample in "$keys/native" "$keys/ssh" "$keys/ssh.pub" "$dir/HOST_ONLY.env"; do

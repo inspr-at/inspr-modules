@@ -83,7 +83,7 @@ pkgs.runCommand "agent-secrets-functional-tests"
       ];
       nativeIdentityFiles = [
         "$HOME/native.txt"
-        "$HOME/absent.txt"
+        "$HOME/second.txt"
         "$UNSET_VARIABLE/native.txt"
         "$HOME"
         ""
