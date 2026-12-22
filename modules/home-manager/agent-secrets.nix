@@ -485,6 +485,15 @@ in
       # Another run may have locked the dir meanwhile.
       chmod 0700 "$DECRYPTED_DIR"
 
+      # Neither rm nor mv below gets past a directory. Refuse it here, while
+      # nothing has been removed yet.
+      for f in "$DECRYPTED_DIR"/*.env; do
+        if [ -d "$f" ] && [ ! -L "$f" ]; then
+          echo "agent-secrets: ERROR — $(basename "$f") in $DECRYPTED_DIR is a directory; the previous files are unchanged" >&2
+          exit 1
+        fi
+      done
+
       # Cleanup orphans: remove .env files not in current declaration.
       # Exact whole-line match against the newline list — immune to spaces
       # or glob characters in stray basenames (INSPR-263).

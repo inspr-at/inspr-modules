@@ -372,29 +372,24 @@ says "cannot decrypt COLLIDE"
 unchanged "$before"
 locked
 
-# Something the module cannot replace. The message must not claim that
-# nothing changed.
-start target-blocked
-mkdir -p "$dir/HOST_ONLY.env/x"
-must_fail "$default"
-says "agent-secrets: ERROR — cannot replace HOST_ONLY.env; other files may already be new"
-says_not unchanged
-holds COLLIDE host-old
-[ "$(stat -c %a "$dir")" = 500 ] || fail "directory left open"
-[ -z "$(find "$dir" -name '.staging*')" ] || fail "staging left behind"
-chmod 0700 "$dir"
-
-# An orphan that cannot be deleted stops the run before any file is replaced.
-start orphan-blocked
-must_run "$default"
-chmod 0700 "$dir"
-mkdir "$dir/ORPHAN.env"
-chmod 0500 "$dir"
-seal_all "$SSH" new
-before="$(snapshot)"
-must_fail "$default"
-says ORPHAN.env
-unchanged "$before"
+# A directory in the place of a secret, declared or not, stops the run before
+# any file is removed or replaced. HOST_ONLY in other case makes a file that
+# the clean-up would delete before it gets to the directory.
+for blocker in COLLIDE zz_orphan; do
+  start "directory-$blocker"
+  must_run "$default"
+  chmod 0700 "$dir"
+  mv "$dir/HOST_ONLY.env" "$dir/renamed"
+  mv "$dir/renamed" "$dir/host_only.env"
+  rm -f "$dir/$blocker.env"
+  mkdir "$dir/$blocker.env"
+  chmod 0500 "$dir"
+  seal_all "$SSH" new
+  before="$(snapshot)"
+  must_fail "$default"
+  says "agent-secrets: ERROR — $blocker.env in $dir is a directory; the previous files are unchanged"
+  unchanged "$before"
+done
 
 if [ -x /usr/bin/chflags ]; then
   start immutable-target
