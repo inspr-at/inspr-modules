@@ -362,8 +362,9 @@ in
         pid="''${f##*.}"
         if [[ "$pid" != "$$" ]] && kill -0 "$pid" 2>/dev/null; then continue; fi
         chmod 0700 "$DECRYPTED_DIR"
-        rm -rf "$f"
+        rm -rf "$f" || true
         chmod 0500 "$DECRYPTED_DIR"
+        [[ ! -e "$f" ]] || echo "agent-secrets: WARNING — cannot remove the plaintext a killed run left in $f" >&2
       done
 
       # Residue check (INSPR-262): warn when a retired decryptedDir still
@@ -472,23 +473,15 @@ in
         chmod 0400 "$target"
       '') allSecrets}
 
-      # Each move replaces its file atomically: a reader finds the old or the
-      # new secret, never none. Another run may have locked the dir meanwhile.
+      # Another run may have locked the dir meanwhile.
       chmod 0700 "$DECRYPTED_DIR"
-      for f in "$STAGING"/*.env; do
-        [ -e "$f" ] || continue
-        base="$(basename "$f")"
-        /usr/bin/chflags nouchg "$DECRYPTED_DIR/$base" 2>/dev/null || true
-        if ! mv -f "$f" "$DECRYPTED_DIR/"; then
-          echo "agent-secrets: ERROR — cannot replace $base; other files may already be new" >&2
-          exit 1
-        fi
-      done
-      rm -rf "$STAGING"
 
       # Cleanup orphans: remove .env files not in current declaration.
       # Exact whole-line match against the newline list — immune to spaces
       # or glob characters in stray basenames (INSPR-263).
+      # Only now that every secret opened, but before the moves: where file
+      # names ignore case, a move onto a name in other case keeps that name,
+      # and this loop would then delete the new file.
       for f in "$DECRYPTED_DIR"/*.env; do
         [ -e "$f" ] || continue
         base="$(basename "$f")"
@@ -504,6 +497,19 @@ in
           rm -f "$f"
         fi
       done
+
+      # Each move replaces its file atomically: a reader finds the old or the
+      # new secret, never none.
+      for f in "$STAGING"/*.env; do
+        [ -e "$f" ] || continue
+        base="$(basename "$f")"
+        /usr/bin/chflags nouchg "$DECRYPTED_DIR/$base" 2>/dev/null || true
+        if ! mv -f "$f" "$DECRYPTED_DIR/"; then
+          echo "agent-secrets: ERROR — cannot replace $base; other files may already be new" >&2
+          exit 1
+        fi
+      done
+      rm -rf "$STAGING"
 
       # Lock the directory: no further writes possible without explicit chmod.
       # This is the "one-way street" guarantee from the architecture.

@@ -135,6 +135,20 @@ says "removing orphan ORPHAN.env"
 holds_all new
 locked
 
+# A name that changes only its case. Where file names ignore case it is the
+# same file, elsewhere the old one is an ordinary orphan.
+start case-rename
+must_run "$default"
+chmod 0700 "$dir"
+mv "$dir/HOST_ONLY.env" "$dir/moving"
+mv "$dir/moving" "$dir/host_only.env"
+chmod 0500 "$dir"
+seal_all "$SSH" new
+must_run "$default"
+says "removing orphan host_only.env"
+holds_all new
+locked
+
 # The check of retired directories only warns, whatever it finds.
 start retired-directory
 mkdir -m 0000 retired
@@ -280,6 +294,12 @@ for script in "$default" "$native"; do
   holds_all old
   locked
 done
+chmod 0700 "$dir"
+echo x > "$dir/ORPHAN.env"
+chmod 0500 "$dir"
+before="$(snapshot)"
+must_fail "$default"
+unchanged "$before"
 
 start malformed-ssh-key
 must_run "$default"
@@ -403,6 +423,29 @@ touch same-pid
 seal_all "$SSH" new
 must_run "$default"
 holds_all new
+locked
+
+# A leftover that cannot be removed (its subfolder is read-only). That must
+# neither stop the run nor leave the directory open, not even if the warning
+# cannot be printed.
+start leftover-stays
+must_run "$default"
+chmod 0700 "$dir"
+mkdir -p "$dir/.staging.kept/sub"
+echo x > "$dir/.staging.kept/sub/file"
+chmod 0500 "$dir/.staging.kept/sub"
+seal_all "$SSH" new
+must_run "$default"
+says "WARNING — cannot remove the plaintext a killed run left in $dir/.staging.kept"
+holds_all new
+[ "$(stat -c %a "$dir")" = 500 ] || fail "directory left open"
+touch no-stderr
+must_fail "$default"
+[ "$(stat -c %a "$dir")" = 500 ] || fail "directory left open without stderr"
+rm no-stderr
+chmod 0700 "$dir/.staging.kept/sub"
+must_run "$default"
+says_not WARNING
 locked
 
 # A second activation completes while the first one still decrypts. Then the
