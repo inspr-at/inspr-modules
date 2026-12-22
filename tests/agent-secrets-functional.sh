@@ -135,6 +135,18 @@ says "removing orphan ORPHAN.env"
 holds_all new
 locked
 
+# The first key of the list that exists, not the last one.
+start first-ssh-key
+cp "$keys/decoy" "$HOME/.ssh/id_rsa"
+must_run "$default"
+says "using identity $HOME/.ssh/id_ed25519"
+says_not id_rsa
+holds_all old
+mv "$HOME/.ssh/id_ed25519" "$HOME/.ssh/id_rsa"
+must_run "$default"
+says "using identity $HOME/.ssh/id_rsa"
+holds_all old
+
 # A name that changes only its case. Where file names ignore case it is the
 # same file, elsewhere the old one is an ordinary orphan.
 start case-rename
@@ -191,15 +203,22 @@ holds SHARED_ONLY old
 holds COLLIDE host-old
 locked
 
-start native-two
-cp "$keys/second" "$HOME/second.txt"
-seal host/HOST_ONLY "$NATIVE" new
-seal shared/SHARED_ONLY "$SECOND" new
-must_run "$native"
-holds HOST_ONLY new
-holds SHARED_ONLY new
-holds COLLIDE host-old
-locked
+for files in two one; do
+  start "native-two-identities-in-$files"
+  if [ "$files" = two ]; then
+    cp "$keys/second" "$HOME/second.txt"
+  else
+    cat "$keys/second" >> "$HOME/native.txt"
+  fi
+  seal host/HOST_ONLY "$NATIVE" new
+  seal shared/SHARED_ONLY "$SECOND" new
+  must_run "$native"
+  says_not WARNING
+  holds HOST_ONLY new
+  holds SHARED_ONLY new
+  holds COLLIDE host-old
+  locked
+done
 
 start native-only
 rm "$HOME/.ssh/id_ed25519"
@@ -225,7 +244,7 @@ says "cannot decrypt HOST_ONLY; the previous files in $dir are unchanged"
 unchanged "$before"
 locked
 
-# Three malformed files. age-keygen prints the second one's key line in full.
+# Three malformed files. age-keygen prints them here, see the .nix file.
 start native-malformed
 secret="$(grep -v '^#' "$keys/native")"
 malformed() {

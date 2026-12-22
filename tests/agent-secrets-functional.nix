@@ -26,7 +26,25 @@
 let
   inherit (pkgs) lib;
 
-  harness = import ./module-eval/harness.nix { inherit lib pkgs; };
+  # age-keygen 1.3.1 quotes an identity line it does not know in its error,
+  # 1.3.2 does not. The module must keep such output out of the log in any
+  # case, so this one always prints the file it rejects.
+  talkativeKeygen = pkgs.writeShellScriptBin "age-keygen" ''
+    ${pkgs.age}/bin/age-keygen "$@" || { cat "''${!#}" >&2; exit 1; }
+  '';
+
+  harness = import ./module-eval/harness.nix {
+    inherit lib;
+    pkgs = pkgs // {
+      age = pkgs.symlinkJoin {
+        name = "age-${lib.getVersion pkgs.age}";
+        paths = [
+          talkativeKeygen
+          pkgs.age
+        ];
+      };
+    };
+  };
 
   # Discovery needs the .age names at evaluation time, real ciphertext exists
   # only during the build. So each source path of the rendered script is
