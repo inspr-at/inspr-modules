@@ -354,6 +354,18 @@ in
       STAGING="$DECRYPTED_DIR/.staging.$$"
       AGE_BIN="${pkgs.age}/bin/age"
 
+      # A killed run (SIGKILL, power loss) leaves plaintext in its staging
+      # folder. Remove that first, before anything can stop this run, but keep
+      # the folder of a process that still exists.
+      for f in "$DECRYPTED_DIR"/.staging.*; do
+        [ -e "$f" ] || continue
+        pid="''${f##*.}"
+        if [[ "$pid" != "$$" ]] && kill -0 "$pid" 2>/dev/null; then continue; fi
+        chmod 0700 "$DECRYPTED_DIR"
+        rm -rf "$f"
+        chmod 0500 "$DECRYPTED_DIR"
+      done
+
       # Residue check (INSPR-262): warn when a retired decryptedDir still
       # holds plaintext .env files — nothing tracks or rotates them there.
       # Warn ONLY, never delete: the files are secrets, disposal is the
@@ -370,18 +382,6 @@ in
           fi
         fi
       '') cfg.retiredDirs}
-
-      # A killed run (SIGKILL, power loss) leaves plaintext in its staging
-      # folder. Remove that before anything below can stop this run, but keep
-      # the folder of a process that still exists.
-      for f in "$DECRYPTED_DIR"/.staging.*; do
-        [ -e "$f" ] || continue
-        pid="''${f##*.}"
-        if [[ "$pid" != "$$" ]] && kill -0 "$pid" 2>/dev/null; then continue; fi
-        chmod 0700 "$DECRYPTED_DIR"
-        rm -rf "$f"
-        chmod 0500 "$DECRYPTED_DIR"
-      done
 
       # Pick the first existing SSH identity from the configured list.
       # Backward-compat: if the deprecated singular `identityFile` was set,

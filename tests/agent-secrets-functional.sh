@@ -360,7 +360,8 @@ SHARED_ONLY.env 400" ] || fail "staging modes: $modes"
 done
 
 # The killed run could not clean up. Any later run does, even one that stops
-# for want of an identity, and even when the directory is locked.
+# for want of an identity or even earlier, and even when the directory is
+# locked.
 [ -e "$dir"/.staging.*/SHARED_ONLY.env ] || fail "nothing was left to clean up"
 holds_all old
 cp -a "$dir"/.staging.* kept
@@ -370,6 +371,13 @@ must_fail "$default"
 unchanged "$before"
 locked
 cp "$keys/ssh" "$HOME/.ssh/id_ed25519"
+chmod 0700 "$dir"
+cp -a kept "$dir/.staging.kept"
+mkdir -m 0000 retired
+must_fail "$default"
+unchanged "$before"
+locked
+rmdir retired
 # The process id can come back, even as the one of this very run.
 chmod 0700 "$dir"
 cp -a kept "$dir/.staging.kept"

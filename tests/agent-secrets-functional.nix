@@ -49,6 +49,7 @@ let
           encryptedRoot = fixture;
           hostname = "test-host";
           decryptedDir = "out/agents";
+          retiredDirs = [ "retired" ];
         }
         // options;
       };
