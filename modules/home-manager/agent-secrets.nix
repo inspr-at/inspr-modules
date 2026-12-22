@@ -147,6 +147,17 @@ let
       )
     );
 
+  # Shell words for an identity path. DELIBERATE EXCEPTION (INSPR-263): the
+  # path is interpolated unescaped because `$HOME`-relative entries are
+  # documented to expand at activation time; everything else in the script is
+  # escaped. `expand` fails when a variable is unset: such a path is a missing
+  # file, never the shorter path that an empty value would leave.
+  expand = path: ''"$(exec 2>/dev/null; set -u; printf %s "${path}")"'';
+  listPath = path: ''
+    p=${expand path} || p=${lib.escapeShellArg path}
+    echo "  - $p" >&2
+  '';
+
 in
 {
   # Module options ---------------------------------------------------------
@@ -375,30 +386,23 @@ in
       # Pick the first existing SSH identity from the configured list.
       # Backward-compat: if the deprecated singular `identityFile` was set,
       # it's prepended to the search order.
-      # DELIBERATE EXCEPTION (INSPR-263): identity paths (here and in the
-      # native list below) are interpolated unescaped because `$HOME`-relative
-      # entries are documented to expand at activation time. Everything else
-      # in this script is escaped.
-      # A path with an unset variable counts as missing, hence no `set -u`.
-      case $- in *u*) NOUNSET=-u ;; *) NOUNSET=+u ;; esac
-      set +u
       IDENTITY=""
       ${lib.concatMapStringsSep "\n" (path: ''
-        if [[ -z "$IDENTITY" && -f "${path}" ]]; then
-          IDENTITY="${path}"
+        if [[ -z "$IDENTITY" ]] && p=${expand path} && [[ -f "$p" ]]; then
+          IDENTITY="$p"
         fi
       '') (lib.optional (cfg.identityFile != null) cfg.identityFile ++ cfg.identityFiles)}
 
       IDENTITIES=()
       ${lib.concatMapStringsSep "\n" (path: ''
-        if [[ -f "${path}" ]]; then
+        if p=${expand path} && [[ -f "$p" ]]; then
           # Discard its errors: age-keygen quotes lines it does not know.
-          if recipients="$("${pkgs.age}/bin/age-keygen" -y "${path}" 2>/dev/null)"; then
+          if recipients="$("${pkgs.age}/bin/age-keygen" -y "$p" 2>/dev/null)"; then
             RECIPIENT="''${recipients%%$'\n'*}"
-            IDENTITIES+=(--identity "${path}")
-            echo "agent-secrets: using identity ${path}"
+            IDENTITIES+=(--identity "$p")
+            echo "agent-secrets: using identity $p"
           else
-            echo "agent-secrets: WARNING — skipped, not a usable age identity: ${path}" >&2
+            echo "agent-secrets: WARNING — skipped, not a usable age identity: $p" >&2
             echo "agent-secrets:           malformed, unreadable, or too new for age ${lib.getVersion pkgs.age} (post-quantum needs 1.3 or later)." >&2
           fi
         fi
@@ -420,19 +424,14 @@ in
 
       if [[ ''${#IDENTITIES[@]} -eq 0 ]]; then
         echo "agent-secrets: ERROR — no SSH identity found among:" >&2
-        ${lib.concatMapStringsSep "\n" (path: ''
-          echo "  - ${path}" >&2
-        '') (lib.optional (cfg.identityFile != null) cfg.identityFile ++ cfg.identityFiles)}
+        ${lib.concatMapStringsSep "\n" listPath (lib.optional (cfg.identityFile != null) cfg.identityFile ++ cfg.identityFiles)}
         ${lib.optionalString (cfg.nativeIdentityFiles != [ ]) ''
           echo "  and no usable native age identity among:" >&2
         ''}
-        ${lib.concatMapStringsSep "\n" (path: ''
-          echo "  - ${path}" >&2
-        '') cfg.nativeIdentityFiles}
+        ${lib.concatMapStringsSep "\n" listPath cfg.nativeIdentityFiles}
         echo "  Generate one with: ssh-keygen -t ed25519" >&2
         exit 1
       fi
-      set "$NOUNSET"
 
       mkdir -p "$DECRYPTED_DIR"
       # Open the dir for writes during this activation. Lock it back to

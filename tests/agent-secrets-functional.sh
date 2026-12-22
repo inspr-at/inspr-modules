@@ -20,6 +20,7 @@ fail() {
 }
 
 ssh-keygen -q -t ed25519 -N "" -C test -f "$keys/ssh"
+ssh-keygen -q -t ed25519 -N "" -C test -f "$keys/decoy"
 age-keygen -pq -o "$keys/native" 2>/dev/null
 age-keygen -o "$keys/second" 2>/dev/null
 age-keygen -o "$keys/foreign" 2>/dev/null
@@ -143,6 +144,14 @@ says_not native.txt
 holds_all old
 locked
 
+start unset-variable
+cp "$keys/decoy" "$HOME/.ssh/decoy"
+cp "$keys/foreign" "$HOME/decoy.txt"
+must_run "$native"
+says_not decoy
+holds_all old
+locked
+
 start native-next-to-ssh
 seal host/HOST_ONLY "$NATIVE" new
 must_run "$native"
@@ -236,6 +245,7 @@ says "agent-secrets: ERROR — no SSH identity found among:"
 says "  - $HOME/.ssh/id_ed25519"
 says "  and no usable native age identity among:"
 says "  - $HOME/native.txt"
+says '  - $HOME/$UNSET_VARIABLE/decoy.txt'
 [ "$(snapshot; stat -c %y "$dir")" = "$before" ] || fail "something was touched"
 chmod 0700 "$dir"
 rm -r out
@@ -408,7 +418,7 @@ done
 case_name=output
 # Pieces of every key line, so that a partial or quoted line is found too.
 {
-  grep -hv -e '^#' -e '^-----' "$keys/native" "$keys/second" "$keys/foreign" "$keys/ssh"
+  grep -hv -e '^#' -e '^-----' "$keys/native" "$keys/second" "$keys/foreign" "$keys/ssh" "$keys/decoy"
   printf '%s\n' "$NATIVE" "$SECOND" "$FOREIGN" "$(cut -d' ' -f2 "$keys/ssh.pub")"
 } | fold -w 20 | grep -E '.{12}' > patterns
 echo secret-value- >> patterns

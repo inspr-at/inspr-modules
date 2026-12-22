@@ -74,17 +74,17 @@ pkgs.runCommand "agent-secrets-functional-tests"
       pkgs.openssh
     ];
     default = render { };
-    # A directory, an empty string, a path with an unset variable and an
-    # absent file are all "not a file".
+    # A directory, an empty string, an absent file and a path with an unset
+    # variable are all "not a file", even if the path without it would be one.
     native = render {
       identityFiles = [
-        "$UNSET_VARIABLE/id_ed25519"
+        "$HOME/.ssh/$UNSET_VARIABLE/decoy"
         "$HOME/.ssh/id_ed25519"
       ];
       nativeIdentityFiles = [
         "$HOME/native.txt"
         "$HOME/second.txt"
-        "$UNSET_VARIABLE/native.txt"
+        "$HOME/$UNSET_VARIABLE/decoy.txt"
         "$HOME"
         ""
       ];
